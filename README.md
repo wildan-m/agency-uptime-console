@@ -10,6 +10,12 @@ Multi-tenant uptime and latency monitoring for the websites and APIs a web agenc
 
 Everything runs locally with one command and no AWS account.
 
+## Walkthrough
+
+![Walkthrough of Uptime Console: an admin reads the overview and the response-time charts from one hour to 30 days, reviews active alerts and their history, edits an alert rule, opens the outbox and changes a member's role, then a viewer finds the rules read-only and another client's check out of reach](docs/agency-uptime-console-walkthrough.gif)
+
+The recording signs in as the seeded admin, goes through the overview, the check charts, alerts, the outbox and the admin page, then signs in as a viewer to show what that role cannot do. Everything in it is fictional test data.
+
 ## Run it locally
 
 You need Node.js 24 (`.nvmrc`) and Java 17 or newer (for DynamoDB Local).
