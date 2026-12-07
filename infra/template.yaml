@@ -1,0 +1,498 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Uptime Console - multi-tenant uptime and latency monitoring (API, schedules, storage, identity).
+
+Parameters:
+  Stage:
+    Type: String
+    Default: prod
+    AllowedPattern: '[a-z0-9-]+'
+  ConsoleUrl:
+    Type: String
+    Description: Public URL of the Next.js console, used in alert messages.
+  AlertSender:
+    Type: String
+    Description: Verified SES identity alert email is sent from (such as alerts@your-agency-domain).
+  AthenaBytesScannedCutoff:
+    Type: Number
+    Default: 1073741824
+    Description: Per-query scan limit for history queries (bytes).
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 15
+    Tracing: Active
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Table
+        NODE_OPTIONS: --enable-source-maps
+        AUTH_ISSUER: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+        AUTH_CLIENT_ID: !Ref UserPoolClient
+        CONSOLE_URL: !Ref ConsoleUrl
+
+Resources:
+  # ---------------------------------------------------------------- storage
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub uptime-console-${Stage}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - { AttributeName: GSI1PK, KeyType: HASH }
+            - { AttributeName: GSI1SK, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      DeletionProtectionEnabled: true
+
+  ArchiveBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: raw-history
+            Status: Enabled
+            Prefix: raw/
+            Transitions: [{ StorageClass: STANDARD_IA, TransitionInDays: 30 }]
+            ExpirationInDays: 400
+          - Id: delivery-errors
+            Status: Enabled
+            Prefix: errors/
+            ExpirationInDays: 14
+
+  AthenaResultsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire-results, Status: Enabled, ExpirationInDays: 7 }
+
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub uptime_console_${Stage}
+
+  # Partition projection: tenant_id is "injected", so Athena refuses any query that does not pin
+  # exactly one tenant in its WHERE clause; dt is a date range. No crawler or MSCK REPAIR needed.
+  ProbeResultsTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: probe_results
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          projection.enabled: 'true'
+          projection.tenant_id.type: injected
+          projection.dt.type: date
+          projection.dt.format: yyyy-MM-dd
+          projection.dt.range: 2026-01-01,NOW
+          projection.dt.interval: '1'
+          projection.dt.interval.unit: DAYS
+          storage.location.template: !Sub s3://${ArchiveBucket}/raw/tenant_id=${!tenant_id}/dt=${!dt}/
+        PartitionKeys:
+          - { Name: tenant_id, Type: string }
+          - { Name: dt, Type: string }
+        StorageDescriptor:
+          Location: !Sub s3://${ArchiveBucket}/raw/
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+          Columns:
+            - { Name: check_id, Type: string }
+            - { Name: region, Type: string }
+            - { Name: ts_ms, Type: bigint }
+            - { Name: ok, Type: boolean }
+            - { Name: status_code, Type: int }
+            - { Name: latency_ms, Type: int }
+            - { Name: error, Type: string }
+
+  FirehoseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: firehose.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'sts:ExternalId': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: deliver-to-archive
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload, s3:GetBucketLocation, s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: [!GetAtt ArchiveBucket.Arn, !Sub '${ArchiveBucket.Arn}/*']
+              - Effect: Allow
+                Action: [glue:GetTable, glue:GetTableVersion, glue:GetTableVersions]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog
+                  - !Sub arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${GlueDatabase}
+                  - !Sub arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${GlueDatabase}/probe_results
+
+  ArchiveStream:
+    Type: AWS::KinesisFirehose::DeliveryStream
+    Properties:
+      DeliveryStreamType: DirectPut
+      DeliveryStreamEncryptionConfigurationInput: { KeyType: AWS_OWNED_CMK }
+      ExtendedS3DestinationConfiguration:
+        BucketARN: !GetAtt ArchiveBucket.Arn
+        RoleARN: !GetAtt FirehoseRole.Arn
+        Prefix: raw/tenant_id=!{partitionKeyFromQuery:tenant_id}/dt=!{partitionKeyFromQuery:dt}/
+        ErrorOutputPrefix: errors/!{firehose:error-output-type}/dt=!{timestamp:yyyy-MM-dd}/
+        BufferingHints: { SizeInMBs: 64, IntervalInSeconds: 300 }
+        DynamicPartitioningConfiguration: { Enabled: true }
+        ProcessingConfiguration:
+          Enabled: true
+          Processors:
+            - Type: MetadataExtraction
+              Parameters:
+                - { ParameterName: MetadataExtractionQuery, ParameterValue: '{tenant_id: .tenant_id, dt: .dt}' }
+                - { ParameterName: JsonParsingEngine, ParameterValue: JQ-1.6 }
+        DataFormatConversionConfiguration:
+          Enabled: true
+          InputFormatConfiguration:
+            Deserializer: { OpenXJsonSerDe: {} }
+          OutputFormatConfiguration:
+            Serializer: { ParquetSerDe: { Compression: SNAPPY } }
+          SchemaConfiguration:
+            DatabaseName: !Ref GlueDatabase
+            TableName: probe_results
+            Region: !Ref AWS::Region
+            RoleARN: !GetAtt FirehoseRole.Arn
+
+  AthenaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub uptime-console-${Stage}
+      State: ENABLED
+      RecursiveDeleteOption: true
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: !Ref AthenaBytesScannedCutoff
+        EngineVersion: { SelectedEngineVersion: 'Athena engine version 3' }
+        ResultConfiguration:
+          OutputLocation: !Sub s3://${AthenaResultsBucket}/results/
+          EncryptionConfiguration: { EncryptionOption: SSE_S3 }
+
+  # --------------------------------------------------------------- identity
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub uptime-console-${Stage}
+      UserPoolTier: ESSENTIALS
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      MfaConfiguration: OPTIONAL
+      EnabledMfas: [SOFTWARE_TOKEN_MFA]
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true }
+      Policies:
+        PasswordPolicy: { MinimumLength: 12, RequireLowercase: true, RequireUppercase: true, RequireNumbers: true, RequireSymbols: false }
+      Schema:
+        - { Name: name, AttributeDataType: String, Mutable: true, Required: true }
+        - Name: tenant_id
+          AttributeDataType: String
+          Mutable: false
+          StringAttributeConstraints: { MinLength: '2', MaxLength: '63' }
+      LambdaConfig:
+        PreTokenGenerationConfig:
+          LambdaArn: !GetAtt PreTokenFunction.Arn
+          LambdaVersion: V2_0
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: console
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 12
+      TokenValidityUnits: { AccessToken: minutes, IdToken: minutes, RefreshToken: hours }
+      ReadAttributes: [email, name, custom:tenant_id]
+      # The tenant attribute is not writable by users: only an administrator sets it, once.
+      WriteAttributes: [email, name]
+
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: admin, Precedence: 1, Description: Manage people, alert rules and channels }
+  OperatorGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: operator, Precedence: 2, Description: Manage alert rules }
+  ViewerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: viewer, Precedence: 3, Description: Read-only access }
+
+  PreTokenFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/pre-token.ts], Format: esm, OutExtension: [.js=.mjs], Target: es2022, Sourcemap: true, Minify: true }
+    Properties:
+      CodeUri: ../services/api
+      Handler: pre-token.handler
+      Timeout: 5
+      Environment:
+        Variables:
+          AUTH_ISSUER: unused
+          AUTH_CLIENT_ID: unused
+
+  PreTokenInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref PreTokenFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  # -------------------------------------------------------------------- API
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Stage
+      DefaultRouteSettings: { ThrottlingBurstLimit: 100, ThrottlingRateLimit: 50 }
+      Auth:
+        DefaultAuthorizer: CognitoJwt
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref UserPoolClient]
+
+  ReadApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/read-api.ts], Format: esm, OutExtension: [.js=.mjs], Target: es2022, Sourcemap: true, Minify: true }
+    Properties:
+      CodeUri: ../services/api
+      Handler: read-api.handler
+      Timeout: 29
+      Environment:
+        Variables:
+          HISTORY_ENGINE: athena
+          ATHENA_WORKGROUP: !Ref AthenaWorkGroup
+          ATHENA_DATABASE: !Ref GlueDatabase
+          ATHENA_TABLE: probe_results
+      Policies:
+        - Statement:
+            - Sid: ReadTable
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource: [!GetAtt Table.Arn]
+            - Sid: RunHistoryQueries
+              Effect: Allow
+              Action: [athena:StartQueryExecution, athena:GetQueryExecution, athena:GetQueryResults]
+              Resource: !Sub arn:${AWS::Partition}:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${AthenaWorkGroup}
+            - Sid: ReadCatalog
+              Effect: Allow
+              Action: [glue:GetDatabase, glue:GetTable, glue:GetPartitions]
+              Resource:
+                - !Sub arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:catalog
+                - !Sub arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:database/${GlueDatabase}
+                - !Sub arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:table/${GlueDatabase}/probe_results
+            - Sid: ReadArchive
+              Effect: Allow
+              Action: [s3:GetObject, s3:ListBucket, s3:GetBucketLocation]
+              Resource: [!GetAtt ArchiveBucket.Arn, !Sub '${ArchiveBucket.Arn}/raw/*']
+            - Sid: WriteQueryResults
+              Effect: Allow
+              Action: [s3:GetObject, s3:PutObject, s3:ListBucket, s3:GetBucketLocation, s3:AbortMultipartUpload]
+              Resource: [!GetAtt AthenaResultsBucket.Arn, !Sub '${AthenaResultsBucket.Arn}/results/*']
+      Events:
+        Me: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/me } }
+        Overview: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/overview } }
+        Check: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/v1/checks/{checkId}' } }
+        Series: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/v1/checks/{checkId}/series' } }
+        ActiveAlerts: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/alerts/active } }
+        ListRules: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/alerts/rules } }
+        GetRule: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: '/v1/alerts/rules/{ruleId}' } }
+        Events: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/alerts/events } }
+        Channels: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/channels } }
+
+  RulesApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/rules-api.ts], Format: esm, OutExtension: [.js=.mjs], Target: es2022, Sourcemap: true, Minify: true }
+    Properties:
+      CodeUri: ../services/api
+      Handler: rules-api.handler
+      Policies:
+        - Statement:
+            - Sid: RulesAndAudit
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+              Resource: [!GetAtt Table.Arn]
+      Events:
+        CreateRule: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: POST, Path: /v1/alerts/rules } }
+        UpdateRule: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: '/v1/alerts/rules/{ruleId}' } }
+        DeleteRule: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: DELETE, Path: '/v1/alerts/rules/{ruleId}' } }
+
+  AdminApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/admin-api.ts], Format: esm, OutExtension: [.js=.mjs], Target: es2022, Sourcemap: true, Minify: true }
+    Properties:
+      CodeUri: ../services/api
+      Handler: admin-api.handler
+      Environment:
+        Variables:
+          USER_POOL_ID: !Ref UserPool
+          DIRECTORY: cognito
+      Policies:
+        - Statement:
+            - Sid: MembersAndAudit
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:UpdateItem, dynamodb:PutItem]
+              Resource: [!GetAtt Table.Arn]
+            - Sid: ManageGroups
+              Effect: Allow
+              Action: [cognito-idp:AdminGetUser, cognito-idp:AdminAddUserToGroup, cognito-idp:AdminRemoveUserFromGroup]
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Members: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/admin/members } }
+        SetRole: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: PUT, Path: '/v1/admin/members/{userId}/role' } }
+        Audit: { Type: HttpApi, Properties: { ApiId: !Ref HttpApi, Method: GET, Path: /v1/admin/audit } }
+
+  # -------------------------------------------------------------- schedules
+  ProbeFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/probe.ts], Format: esm, OutExtension: [.js=.mjs], Target: es2022, Sourcemap: true, Minify: true }
+    Properties:
+      CodeUri: ../services/api
+      Handler: probe.handler
+      Timeout: 55
+      Environment:
+        Variables:
+          FIREHOSE_STREAM: !Ref ArchiveStream
+          PROBE_REGION: !Ref AWS::Region
+      Policies:
+        - Statement:
+            - Sid: ListChecks
+              Effect: Allow
+              Action: [dynamodb:Query]
+              Resource: [!Sub '${Table.Arn}/index/GSI1']
+            - Sid: WriteResultsAndRollups
+              Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:UpdateItem]
+              Resource: [!GetAtt Table.Arn]
+            - Sid: Archive
+              Effect: Allow
+              Action: [firehose:PutRecordBatch]
+              Resource: !GetAtt ArchiveStream.Arn
+      Events:
+        EveryMinute:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 minute)
+            RetryPolicy: { MaximumRetryAttempts: 1, MaximumEventAgeInSeconds: 60 }
+
+  EvaluatorFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties: { EntryPoints: [src/lambda/evaluator.ts], Format: esm, OutExtension: [.js=.mjs], Target: es2022, Sourcemap: true, Minify: true }
+    Properties:
+      CodeUri: ../services/api
+      Handler: evaluator.handler
+      Timeout: 55
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          SES_FROM: !Ref AlertSender
+      Policies:
+        - Statement:
+            - Sid: ReadRulesAndMetrics
+              Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query]
+              Resource: [!GetAtt Table.Arn]
+            - Sid: SaveAlertStateAndHistory
+              Effect: Allow
+              Action: [dynamodb:PutItem]
+              Resource: [!GetAtt Table.Arn]
+            - Sid: SendEmail
+              Effect: Allow
+              Action: [ses:SendEmail]
+              Resource: !Sub arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*
+              Condition:
+                StringEquals: { 'ses:FromAddress': !Ref AlertSender }
+            - Sid: SlackWebhooks
+              Effect: Allow
+              Action: [secretsmanager:GetSecretValue]
+              Resource: !Sub arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:uptime-console/*
+      Events:
+        EveryMinute:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(1 minute)
+            RetryPolicy: { MaximumRetryAttempts: 0 }
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  TableName:
+    Value: !Ref Table
+  ArchiveBucketName:
+    Value: !Ref ArchiveBucket
+  AthenaWorkGroupName:
+    Value: !Ref AthenaWorkGroup

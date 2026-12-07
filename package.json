@@ -1,0 +1,30 @@
+{
+  "name": "agency-uptime-console",
+  "version": "1.4.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Multi-tenant uptime and latency monitoring console: Next.js dashboard on top of AWS Lambda, API Gateway, DynamoDB, S3, Athena and Cognito.",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "services/api",
+    "apps/console"
+  ],
+  "scripts": {
+    "setup:tools": "node scripts/fetch-dynamodb-local.mjs",
+    "dev:local": "node scripts/dev-local.mjs",
+    "test": "npm run test -w services/api",
+    "typecheck": "npm run typecheck -w services/api && npm run typecheck -w apps/console",
+    "lint": "eslint .",
+    "check": "npm run typecheck && npm run lint && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.75.0"
+  }
+}

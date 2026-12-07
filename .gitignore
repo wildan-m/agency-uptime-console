@@ -1,0 +1,14 @@
+node_modules/
+.tools/
+.data/
+.next/
+out/
+coverage/
+.aws-sam/
+*.log
+.env
+.env.local
+.DS_Store
+next-env.d.ts
+*.tsbuildinfo
+dynamodb-local-metadata.json
