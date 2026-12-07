@@ -10,7 +10,8 @@ export function RoleForm({ userId, role, self }: { userId: string; role: Role; s
   return (
     <form action={action} className="inline-form">
       <input type="hidden" name="userId" value={userId} />
-      <select name="role" defaultValue={role} disabled={self} aria-label="Role">
+      {/* Keyed by the saved role: React resets the form after the action, and a new select resets to the new role. */}
+      <select key={role} name="role" defaultValue={role} disabled={self} aria-label="Role">
         <option value="viewer">Viewer</option>
         <option value="operator">Operator</option>
         <option value="admin">Admin</option>

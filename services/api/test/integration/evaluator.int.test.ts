@@ -8,19 +8,21 @@ import { floorToMinute } from '../../src/domain/ids.js';
 import { keys } from '../../src/domain/keys.js';
 import type { Channel } from '../../src/domain/model.js';
 import type { AlertMessage } from '../../src/notify/messages.js';
-import type { Notifier } from '../../src/notify/notifier.js';
+import { ChannelRouter, type Notifier } from '../../src/notify/notifier.js';
 import { useFreshTable } from '../helpers/table.js';
 
 const MIN = 60_000;
 const T = floorToMinute(Date.UTC(2026, 11, 8, 9, 30));
 const scope = systemScope('tenant-a');
-const sent: Array<{ channel: string; kind: string; fingerprint: string }> = [];
-const notifier: Notifier = {
+const sent: Array<{ channel: string; via: Channel['type']; kind: string; fingerprint: string }> = [];
+/** One fake per channel type behind the real router, so a channel read back without its type fails here. */
+const fake = (via: Channel['type']): Notifier => ({
   async deliver(channel: Channel, message: AlertMessage) {
-    sent.push({ channel: channel.channelId, kind: message.kind, fingerprint: message.fingerprint });
+    sent.push({ channel: channel.channelId, via, kind: message.kind, fingerprint: message.fingerprint });
     return { channelId: channel.channelId, ok: true, reference: 'test', error: null };
   },
-};
+});
+const notifier = new ChannelRouter({ email: fake('email'), slack: fake('slack') });
 const deps = { notifier, consoleUrl: 'http://console.test' };
 
 async function probeMinutes(fromMinute: number, toMinute: number, latencyMs: number) {
@@ -59,7 +61,7 @@ describe('alert evaluator against DynamoDB Local', () => {
     expect(sent).toHaveLength(0);
     const fired = await evaluateTenant('tenant-a', T + 7 * MIN + 30_000, deps);
     expect(fired.notifications).toBe(2);
-    expect(sent.map((s) => `${s.channel}:${s.kind}`)).toEqual(['mail:firing', 'chat:firing']);
+    expect(sent.map((s) => `${s.channel}:${s.via}:${s.kind}`)).toEqual(['mail:email:firing', 'chat:slack:firing']);
     await evaluateTenant('tenant-a', T + 8 * MIN + 30_000, deps);
     expect(sent).toHaveLength(2);
   });

@@ -251,6 +251,7 @@ export const routes: Route[] = [
           checkId: check.checkId,
           range: range.key,
           source: range.source,
+          ...(range.source === 'archive' ? { archiveEngine: config().historyEngine } : {}),
           bucketMs,
           fromMs,
           toMs,

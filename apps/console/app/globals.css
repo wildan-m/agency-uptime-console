@@ -138,6 +138,7 @@ pre { white-space: pre-wrap; font-size: 13px; background: #f8fafc; border: 1px s
 .form { display: flex; flex-direction: column; gap: 12px; }
 .form label, .label { display: flex; flex-direction: column; gap: 5px; font-weight: 600; font-size: 13px; }
 .form input, .form select, .inline-form select { font: inherit; font-weight: 400; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+.form input:disabled, .form select:disabled { background: #f8fafc; color: #64748b; cursor: not-allowed; }
 .grid-form { padding: 18px; }
 .grid-form fieldset.plain { border: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .span-2 { grid-column: span 2; }
@@ -148,6 +149,7 @@ pre { white-space: pre-wrap; font-size: 13px; background: #f8fafc; border: 1px s
 .form-error { color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
 .notice { color: #1e3a8a; background: #eff6ff; border: 1px solid #bfdbfe; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
 .saved { color: var(--up); font-weight: 600; }
+.page-notice { margin: 0 0 14px; }
 .delete-form { display: flex; justify-content: flex-end; gap: 12px; align-items: center; padding: 0 18px 18px; }
 .inline-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 

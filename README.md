@@ -94,13 +94,13 @@ Alert history is not typed in. It comes from replaying the real alert state mach
 
 Every tenant-owned partition key starts with the tenant id, and sort keys are time-ordered ISO strings, so each chart is a single `Query` with `BETWEEN`. Rollup partitions are sharded by day and month, so none grows without bound.
 
-### Rollups, percentiles and downsampling
+### Rollups, percentiles and chart resolution
 
 - Each probe result is written once with a conditional put keyed by check, minute and region. Only after that succeeds are the minute and hour rollups updated with atomic `ADD`. A retried Lambda run therefore cannot count a probe twice.
 - A rollup holds probe and failure counts, a latency sum and a fixed 22-bucket latency histogram. Because the bucket boundaries never change, histograms from different minutes, hours and regions add up exactly. p50 and p95 for any window are read from the merged histogram by interpolating inside the bucket that holds the rank.
-- Each range has a source. 1 h and 6 h read minute rollups at 1-minute buckets. 24 h reads minute rollups at 5-minute buckets. 7 and 14 days read hour rollups. 30 days queries the S3 archive through Athena at 2-hour buckets.
+- Each range has a source. 1 h and 6 h read minute rollups at 1-minute buckets. 24 h reads minute rollups at 5-minute buckets. 7 and 14 days read hour rollups. 30 days queries the S3 archive through Athena at 2-hour buckets (DuckDB over the local Parquet files when run locally).
 - When a series still has more points than the chart budget (360 by default, or `?points=`), neighbouring buckets are merged pairwise. Merging histograms keeps percentiles honest, where averaging percentiles would not. Missing buckets stay empty and show as gaps.
-- Every bucket gets a status. It is down when at least half the probes failed, and degraded when any probe failed or p95 went over the check's latency budget. The chart draws these as bands behind the p50 and p95 lines, with an availability strip below.
+- Every bucket gets a status. It is down when at least half the probes failed, and degraded when any probe failed or p95 went over the check's latency budget. The chart draws these as bands behind the p50 and p95 lines, with an availability strip below. Axis ticks sit on round times in the client's time zone: every 10 minutes for the last hour, every 3 hours for 24 hours, every midnight for 7 days.
 
 ### Tenant isolation
 
@@ -138,7 +138,7 @@ The suite covers:
 - Tenant isolation on every API route, with a tenant id planted in query strings and bodies. A test fails if a new route is added without being covered.
 - Role rules for viewers, operators and admins.
 - The alert state machine, including cooldown and missing data.
-- Rollup, percentile and downsampling math, and the DynamoDB key builders.
+- Rollup, percentile and bucket-merging math, and the DynamoDB key builders.
 - Token failures: expired, wrong client (audience), wrong issuer, ID token, unknown key, unsigned, HS256 and an edited payload.
 - Idempotent probe writes and the evaluator end to end against DynamoDB Local.
 - Archive queries on real Parquet files through DuckDB.
@@ -171,7 +171,7 @@ apps/console/          Next.js console: pages, charts, server actions
 services/api/src/
   api/                 router (API Gateway v2 events) and routes
   auth/                token verification, tenant context, Cognito directory
-  domain/              keys, histogram and rollup math, series and downsampling, alert state machine
+  domain/              keys, histogram and rollup math, series and bucket merging, alert state machine
   data/                DynamoDB repositories, all scoped by tenant
   archive/             Firehose sink, Athena and DuckDB history engines
   alerting/            evaluator

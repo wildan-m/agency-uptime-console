@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialState, observe, parseRuleInput, transition, type AlertRule, type AlertState, type Observation } from '../src/domain/alerts.js';
+import { describeRule, initialState, observe, parseRuleInput, transition, type AlertRule, type AlertState, type Observation } from '../src/domain/alerts.js';
 import { addReading, emptyRollup } from '../src/domain/rollups.js';
 import { ValidationError } from '../src/errors.js';
 
@@ -132,5 +132,10 @@ describe('rule input', () => {
     expect(() => parseRuleInput({ ...body, kind: 'cpu' }, 'r1', 'u', T0)).toThrow(ValidationError);
     expect(() => parseRuleInput({ ...body, checkId: 'x#y' }, 'r1', 'u', T0)).toThrow(ValidationError);
     expect(() => parseRuleInput({ ...body, name: 'ab' }, 'r1', 'u', T0)).toThrow(ValidationError);
+  });
+
+  it('summarises a rule the way the console lists it', () => {
+    expect(describeRule({ kind: 'latency_p95', threshold: 600, windowMinutes: 10 })).toBe('p95 latency above 600 ms over 10 min');
+    expect(describeRule({ kind: 'availability', threshold: 99, windowMinutes: 5 })).toBe('Availability below 99% over 5 min');
   });
 });

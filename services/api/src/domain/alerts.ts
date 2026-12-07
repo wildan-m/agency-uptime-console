@@ -245,5 +245,6 @@ export function describeRule(rule: Pick<AlertRule, 'kind' | 'threshold' | 'windo
   if (rule.kind === 'tls_expiry') return `Certificate expires in fewer than ${rule.threshold} days`;
   if (rule.kind === 'no_data') return `No probe results for ${rule.threshold} minutes`;
   if (rule.kind === 'consecutive_failures') return `${rule.threshold} failed probe rounds in a row`;
-  return `${meta.label} ${meta.comparison} ${rule.threshold} ${meta.unit} over ${rule.windowMinutes} min`;
+  const value = meta.unit === '%' ? `${rule.threshold}%` : `${rule.threshold} ${meta.unit}`;
+  return `${meta.label} ${meta.comparison} ${value} over ${rule.windowMinutes} min`;
 }

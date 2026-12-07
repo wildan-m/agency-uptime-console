@@ -60,6 +60,8 @@ export interface Series {
   checkId: string;
   range: RangeKey;
   source: 'minute-rollups' | 'hour-rollups' | 'archive';
+  /** Which engine ran the archive query: Athena in AWS, DuckDB in the local runner. */
+  archiveEngine?: 'athena' | 'duckdb';
   bucketMs: number;
   fromMs: number;
   toMs: number;

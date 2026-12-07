@@ -34,6 +34,13 @@ export function ago(value: string | number | null, now = Date.now()): string {
   return `${Math.round(h / 24)} days ago`;
 }
 
+/** A setting given in minutes, in the largest whole unit: "5 min", "1 h", "24 h", "1 h 30 min". */
+export function minutes(total: number): string {
+  if (total < 60) return `${total} min`;
+  const h = Math.floor(total / 60);
+  return total % 60 === 0 ? `${h} h` : `${h} h ${total % 60} min`;
+}
+
 export function duration(fromIso: string, now = Date.now()): string {
   const m = Math.max(0, Math.round((now - new Date(fromIso).getTime()) / 60000));
   if (m < 60) return `${m} min`;

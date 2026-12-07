@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { AlertPill, SeverityTag } from '@/components/Pills';
 import { api } from '@/lib/api';
-import { dateTime, duration } from '@/lib/format';
+import { dateTime, duration, minutes } from '@/lib/format';
 import type { ActiveAlert, AlertEvent, Me, RulesResponse } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Alerts' };
@@ -13,8 +13,15 @@ const TABS = [
   { key: 'history', label: 'History' },
 ] as const;
 
-export default async function AlertsPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
-  const { tab: rawTab } = await searchParams;
+/** Confirmation shown after a rule form redirects back to the list. */
+const SAVED: Record<string, string> = {
+  created: 'Rule created. It is evaluated from the next minute.',
+  updated: 'Rule saved. The change applies from the next evaluation.',
+  deleted: 'Rule deleted.',
+};
+
+export default async function AlertsPage({ searchParams }: { searchParams: Promise<{ tab?: string; saved?: string }> }) {
+  const { tab: rawTab, saved } = await searchParams;
   const tab = TABS.some((t) => t.key === rawTab) ? rawTab! : 'active';
   const me = await api<Me>('/v1/me');
   const canEdit = me.user.role !== 'viewer';
@@ -31,6 +38,7 @@ export default async function AlertsPage({ searchParams }: { searchParams: Promi
           </Link>
         ) : null}
       </header>
+      {saved && saved in SAVED ? <p className="notice page-notice">{SAVED[saved]}</p> : null}
       <div className="tabs">
         {TABS.map((t) => (
           <Link key={t.key} href={`/alerts?tab=${t.key}`} className={t.key === tab ? 'tab active' : 'tab'}>
@@ -116,7 +124,7 @@ async function Rules({ canEdit }: { canEdit: boolean }) {
               </td>
               <td>{r.checkName}</td>
               <td>
-                {r.forMinutes} min / {r.cooldownMinutes} min
+                {minutes(r.forMinutes)} / {minutes(r.cooldownMinutes)}
               </td>
               <td className="small">
                 {r.channelIds.map((id) => (

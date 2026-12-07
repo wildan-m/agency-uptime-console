@@ -182,7 +182,9 @@ describe('tenant isolation on every endpoint (caller: admin of tenant-b, targets
     const r = await call('GET /v1/checks/{checkId}/series', 'GET', '/v1/checks/shared-check/series?range=30d&tenantId=tenant-a', b);
     expect(r.status).toBe(200);
     expect(historyQueries.at(-1)!.params[0]).toBe('tenant-b');
+    expect(['athena', 'duckdb']).toContain(r.body.archiveEngine);
     const minutes = await call('GET /v1/checks/{checkId}/series', 'GET', '/v1/checks/shared-check/series?range=1h', b);
+    expect(minutes.body.archiveEngine).toBeUndefined();
     expect(minutes.body.points.filter((p: { probes: number }) => p.probes > 0)).toHaveLength(1);
     expect(minutes.body.points.find((p: { probes: number }) => p.probes > 0).p95).toBeGreaterThan(200);
   });

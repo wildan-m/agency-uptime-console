@@ -84,7 +84,7 @@ export async function saveRule(_prev: FormState, form: FormData): Promise<FormSt
   });
   if (!result.ok) return { error: result.error };
   revalidatePath('/alerts');
-  redirect('/alerts?tab=rules');
+  redirect(`/alerts?tab=rules&saved=${ruleId ? 'updated' : 'created'}`);
 }
 
 export async function removeRule(_prev: FormState, form: FormData): Promise<FormState> {
@@ -92,7 +92,7 @@ export async function removeRule(_prev: FormState, form: FormData): Promise<Form
   const result = await apiCall(`/v1/alerts/rules/${encodeURIComponent(ruleId)}`, { method: 'DELETE' });
   if (!result.ok) return { error: result.error };
   revalidatePath('/alerts');
-  redirect('/alerts?tab=rules');
+  redirect('/alerts?tab=rules&saved=deleted');
 }
 
 export async function changeRole(_prev: FormState, form: FormData): Promise<FormState> {

@@ -46,6 +46,7 @@ export function RuleForm({
     <div className="card">
       <form action={action} className="form grid-form">
         {initial.ruleId ? <input type="hidden" name="ruleId" value={initial.ruleId} /> : null}
+        {canEdit ? null : <p className="notice span-2">Your role can view alert rules but not change them.</p>}
         <fieldset disabled={!canEdit} className="plain">
           <label className="span-2">
             Name
@@ -118,9 +119,7 @@ export function RuleForm({
           <div className="span-2 actions">
             <SubmitButton>{initial.ruleId ? 'Save changes' : 'Create rule'}</SubmitButton>
           </div>
-        ) : (
-          <p className="notice span-2">Your role can view alert rules but not change them.</p>
-        )}
+        ) : null}
       </form>
       {canEdit && initial.ruleId ? (
         <form action={deleteAction} className="delete-form">

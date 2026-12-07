@@ -16,6 +16,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { BucketStatus, SeriesPoint } from '@/lib/types';
+import { timeTicks } from '@/lib/time-ticks';
 
 const COLORS: Record<BucketStatus, string> = { up: '#16a34a', degraded: '#d97706', down: '#dc2626', 'no-data': '#94a3b8' };
 const LABELS: Record<BucketStatus, string> = { up: 'Up', degraded: 'Degraded', down: 'Down', 'no-data': 'No data' };
@@ -91,6 +92,7 @@ export function SeriesChart({
 }) {
   const bands = toBands(points, bucketMs);
   const tick = formatter(timeZone, shortTicks);
+  const ticks = timeTicks(fromMs, toMs, timeZone);
   const bars = points.map((p) => ({ t: p.t, availability: p.availability === null ? null : p.availability * 100, status: p.status, point: p }));
   const lowest = Math.min(100, ...bars.map((b) => b.availability ?? 100));
   const floor = lowest >= 99.5 ? 99 : lowest >= 95 ? 90 : 0;
@@ -104,7 +106,7 @@ export function SeriesChart({
           {bands.map((b) => (
             <ReferenceArea key={`${b.status}-${b.x1}`} x1={b.x1} x2={b.x2} fill={COLORS[b.status]} fillOpacity={0.14} strokeOpacity={0} ifOverflow="hidden" />
           ))}
-          <XAxis dataKey="t" type="number" scale="time" domain={[fromMs, toMs]} tickFormatter={tick} minTickGap={48} stroke="#94a3b8" fontSize={12} />
+          <XAxis dataKey="t" type="number" scale="time" domain={[fromMs, toMs]} ticks={ticks} tickFormatter={tick} minTickGap={16} stroke="#94a3b8" fontSize={12} />
           <YAxis width={56} stroke="#94a3b8" fontSize={12} domain={[0, (max: number) => Math.max(max, budgetMs * 1.15)]} tickFormatter={(v: number) => String(Math.round(v))} />
           <ReferenceLine y={budgetMs} stroke="#64748b" strokeDasharray="5 4" label={{ value: `budget ${budgetMs} ms`, position: 'insideTopRight', fill: '#64748b', fontSize: 11 }} />
           <Tooltip content={(p) => <TooltipBody point={p.payload?.[0]?.payload as SeriesPoint | undefined} timeZone={timeZone} />} />
@@ -116,7 +118,7 @@ export function SeriesChart({
       <div className="chart-title">Availability (%)</div>
       <ResponsiveContainer width="100%" height={90}>
         <BarChart data={bars} syncId="series" margin={{ top: 4, right: 16, bottom: 0, left: 0 }} barCategoryGap={0}>
-          <XAxis dataKey="t" type="number" scale="time" domain={[fromMs, toMs]} tickFormatter={tick} minTickGap={48} stroke="#94a3b8" fontSize={12} />
+          <XAxis dataKey="t" type="number" scale="time" domain={[fromMs, toMs]} ticks={ticks} tickFormatter={tick} minTickGap={16} stroke="#94a3b8" fontSize={12} />
           <YAxis width={56} domain={[floor, 100]} allowDataOverflow stroke="#94a3b8" fontSize={12} ticks={[floor, 100]} />
           <Tooltip content={(p) => <TooltipBody point={(p.payload?.[0]?.payload as { point?: SeriesPoint } | undefined)?.point} timeZone={timeZone} />} cursor={{ fill: '#e2e8f0' }} />
           <Bar dataKey="availability" isAnimationActive={false} minPointSize={2}>

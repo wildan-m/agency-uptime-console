@@ -15,6 +15,11 @@ const SOURCE: Record<Series['source'], string> = {
   archive: 'S3 archive through Athena',
 };
 
+/** The local runner answers archive queries with DuckDB over Parquet files, so the label says so. */
+function sourceLabel(series: Series): string {
+  return series.archiveEngine === 'duckdb' ? 'Parquet archive through DuckDB' : SOURCE[series.source];
+}
+
 export default async function CheckPage({ params, searchParams }: { params: Promise<{ checkId: string }>; searchParams: Promise<{ range?: string }> }) {
   const { checkId } = await params;
   const { range: rawRange } = await searchParams;
@@ -69,7 +74,7 @@ export default async function CheckPage({ params, searchParams }: { params: Prom
               <strong>{series.summary.failures}</strong> failed of {series.summary.probes.toLocaleString('en-GB')} probes
             </span>
             <span className="muted">
-              {series.points.length} points of {Math.round(series.bucketMs / 60000)} min from {SOURCE[series.source]}
+              {series.points.length} points of {Math.round(series.bucketMs / 60000)} min from {sourceLabel(series)}
             </span>
           </div>
         </div>

@@ -12,7 +12,8 @@ type Item = Record<string, unknown>;
 function strip<T>(item: Item | undefined, ...extra: string[]): T | null {
   if (!item) return null;
   const copy: Item = { ...item };
-  for (const k of ['PK', 'SK', 'GSI1PK', 'GSI1SK', 'type', 'expiresAt', ...extra]) delete copy[k];
+  // Key and TTL attributes only: `type` is a real field on channels (email or slack).
+  for (const k of ['PK', 'SK', 'GSI1PK', 'GSI1SK', 'expiresAt', ...extra]) delete copy[k];
   return copy as T;
 }
 
